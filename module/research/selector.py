@@ -193,6 +193,10 @@ class ResearchSelector(ResearchUI):
         if not project.valid:
             return False
 
+        # E projects can open boxes and disassemble equipment independently of part costs.
+        if project.genre.upper() == 'E' and self.config.Research_UsePart == 'do_not_use':
+            return False
+
         # Check project consumption
         is_05 = str(project.duration) == '0.5'
         if project.need_cube:

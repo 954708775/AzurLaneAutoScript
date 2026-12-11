@@ -5,7 +5,7 @@ from module.logger import logger
 from module.webui.setting import State
 
 
-def func(ev: threading.Event):
+def server_config(application):
     import argparse
     import asyncio
     import sys
@@ -14,8 +14,6 @@ def func(ev: threading.Event):
 
     if sys.platform.startswith("win"):
         asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
-
-    State.restart_event = ev
 
     parser = argparse.ArgumentParser(description="Alas web service")
     parser.add_argument(
@@ -66,7 +64,7 @@ def func(ev: threading.Event):
     logger.attr("Port", port)
     logger.attr("SSL", ssl)
     logger.attr("Electron", args.electron)
-    logger.attr("Reload", ev is not None)
+    logger.attr("Reload", State.restart_event is not None)
 
     if State.electron:
         # https://github.com/LmeSzinc/AzurLaneAutoScript/issues/2051
@@ -79,13 +77,27 @@ def func(ev: threading.Event):
     elif ssl_key is None and ssl_cert is not None:
         logger.error("SSL certificate provided without key. Please provide both SSL key and certificate.")
 
-    if ssl:
-        uvicorn.run("module.webui.app:app", host=host, port=port, factory=True, ssl_keyfile=ssl_key, ssl_certfile=ssl_cert)
-    else:
-        uvicorn.run("module.webui.app:app", host=host, port=port, factory=True)
+    return uvicorn.Config(application, host=host, port=port, factory=True,
+                          ssl_keyfile=ssl_key if ssl else None,
+                          ssl_certfile=ssl_cert if ssl else None)
+
+
+def func(ev: threading.Event):
+    import uvicorn
+
+    State.restart_event = ev
+    uvicorn.Server(server_config("module.webui.app:app")).run()
 
 
 if __name__ == "__main__":
+    import os
+    from pathlib import Path
+
+    from module.webui.managed.boot_gate import managed_only
+
+    mode = os.environ.get('ALAS_MANAGED_MODE_FILE')
+    if mode and managed_only(Path(__file__).resolve().parent, mode):
+        raise SystemExit('ALAS GUI is owned by its local launcher')
     if State.deploy_config.EnableReload:
         should_exit = False
         while not should_exit:

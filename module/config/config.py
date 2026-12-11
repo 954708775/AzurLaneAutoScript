@@ -8,8 +8,10 @@ import pywebio
 from module.base.filter import Filter
 from module.config.config_generated import GeneratedConfig
 from module.config.config_manual import ManualConfig, OutputConfig
-from module.config.config_updater import ConfigUpdater, ensure_time, get_server_next_update, nearest_future
+from module.config.config_updater import (EVENTS, GEMS_FARMINGS, ConfigUpdater, ensure_time,
+                                          get_server_next_update, nearest_future)
 from module.config.deep import deep_get, deep_set
+from module.config.server import to_server
 from module.config.utils import DEFAULT_TIME, dict_to_kv, filepath_config, get_os_reset_remain, path_to_arg
 from module.config.watcher import ConfigWatcher
 from module.exception import RequestHumanTakeover, ScriptError
@@ -173,6 +175,11 @@ class AzurLaneConfig(ConfigUpdater, ManualConfig, GeneratedConfig, ConfigWatcher
                     path = f"{group}.{arg}"
                     if path in visited:
                         continue
+                    if path == "Campaign.Event" and func in EVENTS + GEMS_FARMINGS:
+                        # An explicit/debug binding can use a disabled task. Resolve
+                        # its event for execution without rewriting the saved selector.
+                        server = to_server(deep_get(self.data, "Alas.Emulator.PackageName", "cn"))
+                        value = self.current_campaign_event(func, value, server)
                     arg = path_to_arg(path)
                     super().__setattr__(arg, value)
                     self.bound[arg] = f"{func}.{path}"

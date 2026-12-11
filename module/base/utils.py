@@ -839,7 +839,7 @@ def _row_flags(flat, threshold, foreground):
     """
     if not foreground:
         return flat.min(axis=1) < threshold
-    if threshold == 0 and flat.dtype == np.uint8 and flat.shape[1] % 8 == 0:
+    if threshold == 0 and flat.dtype == np.uint8 and flat.flags.c_contiguous and flat.shape[1] % 8 == 0:
         # A 64 bit word is non zero exactly when one of its bytes is, which is
         # the same test as max > 0, but reducing 8 bytes per step vectorizes
         # better than reducing single bytes on a 1280 wide screenshot.

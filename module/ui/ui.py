@@ -1,3 +1,5 @@
+import time
+
 from module.base.button import Button
 from module.base.decorator import run_once
 from module.base.timer import Timer
@@ -154,6 +156,34 @@ class UI(InfoHandler):
         else:
             return self.appear(check_button, offset=offset)
 
+    def ui_wait_for_existing_combat(self, deadline):
+        """Let an already running battle finish, without clicking or starting another."""
+        if time.monotonic() >= deadline:
+            return False
+        # Delayed import avoids the Combat -> UI inheritance import cycle.
+        from module.combat.combat import Combat
+        if not Combat.is_combat_executing(self):
+            return False
+        self.device.stuck_record_clear()
+        self.device.sleep(1)
+        return True
+
+    def ui_handle_existing_combat_result(self):
+        """Finish an existing result screen after worker recovery; no new sortie."""
+        from module.combat.combat import Combat
+        if Combat.is_combat_executing(self):
+            return False
+        from module.combat.assets import (BATTLE_STATUS_S, BATTLE_STATUS_A, BATTLE_STATUS_B,
+                                          BATTLE_STATUS_C, BATTLE_STATUS_D,
+                                          EXP_INFO_S, EXP_INFO_A, EXP_INFO_B,
+                                          GET_ITEMS_1, GET_ITEMS_2, GET_ITEMS_3)
+        for button in (BATTLE_STATUS_S, BATTLE_STATUS_A, BATTLE_STATUS_B,
+                       BATTLE_STATUS_C, BATTLE_STATUS_D, EXP_INFO_S, EXP_INFO_A,
+                       EXP_INFO_B, GET_ITEMS_1, GET_ITEMS_2, GET_ITEMS_3):
+            if self.appear_then_click(button, offset=(5, 5), similarity=0.85, interval=2):
+                return True
+        return False
+
     def ui_get_current_page(self, skip_first_screenshot=True):
         """
         Args:
@@ -177,6 +207,7 @@ class UI(InfoHandler):
         orientation_timer = Timer(5)
 
         timeout = Timer(10, count=20).start()
+        combat_deadline = time.monotonic() + 240
         while 1:
             if skip_first_screenshot:
                 skip_first_screenshot = False
@@ -197,6 +228,20 @@ class UI(InfoHandler):
                     logger.attr("UI", page.name)
                     self.ui_current = page
                     return page
+
+            # Resume can land on the defeat overlay before any task-specific loop.
+            from module.combat.combat import Combat
+            if time.monotonic() < combat_deadline and Combat.handle_combat_defeat(self):
+                timeout.reset()
+                continue
+
+            if time.monotonic() < combat_deadline and self.ui_handle_existing_combat_result():
+                timeout.reset()
+                continue
+
+            if self.ui_wait_for_existing_combat(combat_deadline):
+                timeout.reset()
+                continue
 
             # Unknown page but able to handle
             logger.info("Unknown ui page")

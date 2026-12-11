@@ -677,6 +677,10 @@ class ConfigUpdater:
     def args(self):
         return read_file(filepath_args())
 
+    def current_campaign_event(self, task, value, server):
+        options = deep_get(self.args, keys=f'{task}.Campaign.Event.option_{server}', default=[])
+        return options[0] if options and value not in options else value
+
     def config_update(self, old, is_template=False):
         """
         Args:
@@ -705,22 +709,24 @@ class ConfigUpdater:
             deep_default(new, 'Alas.DropRecord.AzurStatsID', random_id())
         if deep_get(new, keys='OpsiHazard1Leveling.Scheduler.Enable'):
             deep_set(new, keys='OpsiMeowfficerFarming.Scheduler.Enable', value=True)
-        # Update to latest event
+        # Update to the latest event only when the saved selection is used.
         server = to_server(deep_get(new, 'Alas.Emulator.PackageName', 'cn'))
         if not is_template:
-            for task in EVENTS + RAIDS + COALITIONS:
-                opts = deep_get(self.args, keys=f'{task}.Campaign.Event.option_{server}', default=[])
-                if opts and not deep_get(new, keys=f'{task}.Campaign.Event', default='campaign_main') in opts:
-                    deep_set(new,
-                             keys=f'{task}.Campaign.Event',
-                             value=opts[0])
-
-            for task in ['GemsFarming']:
-                opts = deep_get(self.args, keys=f'{task}.Campaign.Event.option_{server}', default=[])
-                if opts and deep_get(new, keys=f'{task}.Campaign.Event', default='campaign_main') not in opts:
-                    deep_set(new,
-                             keys=f'{task}.Campaign.Event',
-                             value=opts[0])
+            for task in EVENTS + RAIDS + COALITIONS + GEMS_FARMINGS:
+                event_key = f'{task}.Campaign.Event'
+                enable_key = f'{task}.Scheduler.Enable'
+                stored_event = deep_get(old, event_key)
+                if (task in EVENTS + GEMS_FARMINGS
+                        and deep_get(old, enable_key) is False
+                        and deep_get(new, enable_key) is False
+                        and isinstance(stored_event, str)
+                        and re.fullmatch(r'event_[0-9]{8}_(?:cn|en|jp|tw)', stored_event)):
+                    deep_set(new, event_key, stored_event)
+                    continue
+                selected_event = deep_get(new, event_key, default='campaign_main')
+                current_event = self.current_campaign_event(task, selected_event, server)
+                if current_event != selected_event:
+                    deep_set(new, event_key, current_event)
         # War archive does not allow campaign_main
         for task in WAR_ARCHIVES:
             opts = deep_get(self.args, keys=f'{task}.Campaign.Event.option_{server}', default=[])

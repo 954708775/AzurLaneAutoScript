@@ -1,5 +1,6 @@
 import numpy as np
 
+from module.base.button import Button
 from module.base.timer import Timer
 from module.base.utils import color_similar, get_color
 from module.combat.assets import *
@@ -16,6 +17,16 @@ from module.retire.retirement import Retirement
 from module.statistics.azurstats import DropImage
 from module.template.assets import TEMPLATE_COMBAT_LOADING
 from module.ui.assets import BACK_ARROW, EXERCISE_CHECK, MUNITIONS_CHECK
+
+
+# Local CN defeat overlay: reuse the existing user-supplied header asset.
+# Both header and explicit close label must match before a click is allowed.
+LOCAL_DEFEAT = Button(area=(421, 150, 856, 179), color=(0, 0, 0),
+                      button=(550, 600, 705, 633),
+                      file='./assets/cn/combat/COMBAT_DEFEAT.png')
+LOCAL_DEFEAT_CLOSE = Button(area=(592, 602, 662, 632), color=(0, 0, 0),
+                            button=(550, 600, 705, 633),
+                            file='./assets/cn/combat/COMBAT_DEFEAT_CLOSE.png')
 
 
 class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatManual, AutoSearchHandler):
@@ -424,6 +435,17 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
                     or self.handle_get_items(drop=drop):
                 break
 
+    def handle_combat_defeat(self):
+        """Dismiss only the recognized CN defeat overlay, never retry/purchase."""
+        if self.config.SERVER != 'cn':
+            return False
+        if (self.appear(LOCAL_DEFEAT, offset=(5, 5), similarity=0.9)
+                and self.appear(LOCAL_DEFEAT_CLOSE, offset=(5, 5), similarity=0.9, interval=2)):
+            logger.warning('Combat defeat overlay, close and return to existing result flow')
+            self.device.click(LOCAL_DEFEAT_CLOSE)
+            return True
+        return False
+
     def handle_battle_status(self, drop=None):
         """
         Args:
@@ -432,6 +454,8 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
         Returns:
             bool:
         """
+        if self.handle_combat_defeat():
+            return True
         if self.is_combat_executing():
             return False
         if self.appear(BATTLE_STATUS_S, interval=self.battle_status_click_interval):

@@ -1,6 +1,12 @@
 ### AzurLaneAutoScript
 log
 config/backup/*
+/config/local-recovery/
+/config/repair-backups/
+/config/deploy.yaml.bak*
+/alas_venv/
+/.cindy-worktrees/
+/.omx/
 config/*.ini
 !config/template.ini
 config/*.yaml

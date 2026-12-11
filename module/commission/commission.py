@@ -593,6 +593,10 @@ class RewardCommission(UI, InfoHandler):
                 reward = self._commission_receive()
                 return reward
             except OilMaxed:
+                if not self.config.Dorm_Feed:
+                    logger.warning('Oil maxed with dorm feeding disabled; defer commission instead of buying food')
+                    self.config.task_delay(minute=30)
+                    self.config.task_stop()
                 logger.info("Oil maxed, buy food to consume oil")
                 RewardDorm(self.config, self.device).dorm_food_run(amount=10)
                 self.ui_ensure(page_reward)

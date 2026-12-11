@@ -1,4 +1,5 @@
 import datetime
+import sys
 import subprocess
 import threading
 import time
@@ -14,6 +15,7 @@ from module.logger import logger
 from module.webui.config import DeployConfig
 from module.webui.process_manager import ProcessManager
 from module.webui.setting import State
+from module.webui.safe_update import UpdatePlan, UpdateBlocked
 from module.webui.utils import TaskHandler, get_next_time
 
 
@@ -22,6 +24,45 @@ class Updater(DeployConfig, GitManager, PipManager):
         super().__init__(file=file)
         self.state = 0
         self.event: threading.Event = None
+        self._safe_plan = None
+        self.block_reason = ''
+        self._update_supervisor = None
+
+    @property
+    def managed_updates(self):
+        return self._update_supervisor is not None
+
+    @property
+    def managed_available(self):
+        return self.managed_updates and self._update_supervisor.ready() is True
+
+    def bind_update_supervisor(self, supervisor):
+        """Bind an operational in-process capability before update handlers start."""
+        if self._update_supervisor is supervisor and self.managed_updates:
+            return
+        if self.managed_updates or self.event is not None or self._safe_plan is not None:
+            raise UpdateBlocked('Update supervisor must be bound before any GUI update handler starts')
+        ready = getattr(supervisor, 'ready', None)
+        if not callable(ready) or not callable(getattr(supervisor, 'request', None)) or ready() is not True:
+            raise UpdateBlocked('Update supervisor is unavailable')
+        self._update_supervisor = supervisor
+        self.state = 'managed'
+
+    def _delegate_update(self, purpose):
+        supervisor = self._update_supervisor
+        try:
+            if supervisor.ready() is True:
+                accepted = supervisor.request('webui', purpose)
+                self.state = 'managed_queued' if accepted else 'managed_busy'
+                return accepted
+        except Exception as error:
+            logger.warning('Update supervisor request failed: ' + type(error).__name__)
+        self.state = 'managed_unavailable'
+        return None
+
+    def _require_legacy_update(self):
+        if self.managed_updates:
+            raise UpdateBlocked('Updates are owned by the local supervisor')
 
     @property
     def delay(self):
@@ -67,6 +108,7 @@ class Updater(DeployConfig, GitManager, PipManager):
             return logs
 
     def _check_update(self) -> bool:
+        self._require_legacy_update()
         self.state = "checking"
 
         if State.deploy_config.GitOverCdn:
@@ -89,7 +131,7 @@ class Updater(DeployConfig, GitManager, PipManager):
                 break
         else:
             logger.warning("Git fetch failed")
-            return False
+            return "failed"
 
         log = self.execute_output(
             f'"{self.git}" log --not --remotes={source}/* -1 --oneline'
@@ -114,6 +156,7 @@ class Updater(DeployConfig, GitManager, PipManager):
         """
         Deprecated
         """
+        self._require_legacy_update()
         self.state = "checking"
         r = self.Repository.split("/")
         owner = r[3]
@@ -181,88 +224,118 @@ class Updater(DeployConfig, GitManager, PipManager):
         return 1
 
     def check_update(self):
-        if self.state in (0, "failed", "finish"):
+        if self.managed_updates:
+            return self._delegate_update('check')
+        if self.state in (0, "failed", "finish", "blocked"):
             self.state = self._check_update()
 
     @retry(ExecutionError, tries=3, delay=5, logger=None)
     def git_install(self):
+        self._require_legacy_update()
         return super().git_install()
 
     @retry(ExecutionError, tries=3, delay=5, logger=None)
     def pip_install(self):
+        self._require_legacy_update()
         return super().pip_install()
 
     def update(self):
-        logger.hr("Run update")
-        try:
-            self.git_install()
-            self.pip_install()
-        except ExecutionError:
-            return False
-        return True
+        self._require_legacy_update()
+        # Installation is only allowed from a validated, pinned plan.
+        if self._safe_plan is None:
+            raise UpdateBlocked('缺少隔离预检，未执行安装')
+        return self._safe_plan.apply()
 
     def run_update(self):
-        if self.state not in ("failed", 0, 1):
-            return
-        self._start_update()
+        if self.managed_updates:
+            return self._delegate_update('apply')
+        if self.state not in ('failed', 0, 1, 'blocked'):
+            return None
+        return self._start_update()
+
+    def _block_update(self, reason):
+        self.block_reason = str(reason)
+        self.state = 'blocked'
+        logger.warning('Safe update blocked: ' + self.block_reason)
+        if self._safe_plan is not None:
+            self._safe_plan.close()
+            self._safe_plan = None
+        return None
 
     def _start_update(self):
-        self.state = "start"
+        self._require_legacy_update()
+        self.state = 'preparing'
+        try:
+            self.read()
+            self._safe_plan = UpdatePlan(self.root_filepath, self.git, self.Branch, sys.executable).prepare(self.Repository)
+            if self._safe_plan is None:
+                self.state = 0
+                return True
+        except Exception as error:
+            return self._block_update(error)
         instances = ProcessManager.running_instances()
-        names = []
-        for alas in instances:
-            names.append(alas.config_name + "\n")
+        if any(p.config_name != 'alas' or getattr(p, '_recovery_func', 'alas') != 'alas' for p in instances):
+            return self._block_update('其他实例或手动工具正在运行，未停止任何实例')
+        if self.event is None:
+            return self._block_update('缺少安全停止事件，未进入安装')
+        names = [p.config_name + '\n' for p in instances]
+        self.state = 'start'
+        logger.info('Validated update ready; wait for current tasks to reach a safe boundary')
+        return self._wait_update(instances, names)
 
-        logger.info("Waiting all running alas finish.")
-        self._wait_update(instances, names)
+    def _resume_update_instances(self, instances):
+        # A user's explicit Stop during maintenance must not be undone.
+        allowed = [p for p in instances if getattr(p, '_recovery_reason', '') != 'manual']
+        ProcessManager.restart_processes(allowed, self.event)
 
     def _wait_update(self, instances: List[ProcessManager], names):
-        if self.state == "cancel":
-            self.state = 1
-        self.state = "wait"
+        self._require_legacy_update()
+        self.state = 'wait'
         self.event.set()
-        _instances = instances.copy()
+        waiting = instances.copy()
         start_time = time.time()
-        while _instances:
-            for alas in _instances:
-                if not alas.alive:
-                    _instances.remove(alas)
-                    logger.info(f"Alas [{alas.config_name}] stopped")
-                    logger.info(f"Remains: {[alas.config_name for alas in _instances]}")
-            if self.state == "cancel":
-                self.state = 1
+        while waiting:
+            waiting = [p for p in waiting if p.alive]
+            if self.state == 'cancel' or time.time() - start_time > 600:
                 self.event.clear()
-                ProcessManager.restart_processes(instances, self.event)
-                return
+                self._resume_update_instances(instances)
+                return self._block_update('更新已取消或等待安全节点超时；未强杀运行任务')
             time.sleep(0.25)
-            if time.time() - start_time > 60 * 10:
-                logger.warning("Waiting alas shutdown timeout, force kill")
-                for alas in _instances:
-                    alas.stop()
-                break
-        self._run_update(instances, names)
+        eligible = [p for p in instances if getattr(p, '_recovery_reason', '') != 'manual']
+        names = [p.config_name + '\n' for p in eligible]
+        if ProcessManager.running_instances():
+            self.event.clear()
+            self._resume_update_instances(eligible)
+            return self._block_update('预检后出现运行实例，未写入更新')
+        return self._run_update(eligible, names)
 
     def _run_update(self, instances, names):
-        self.state = "run update"
-        logger.info("All alas stopped, start updating")
-
-        if self.update():
-            if State.restart_event is not None:
-                self.state = "reload"
-                with open("./config/reloadalas", mode="w") as f:
-                    f.writelines(names)
-                from module.webui.app import clearup
-
-                self._trigger_reload(2)
-                clearup()
-            else:
-                self.state = "finish"
-        else:
-            self.state = "failed"
-            logger.warning("Update failed")
+        self._require_legacy_update()
+        self.state = 'run update'
+        try:
+            success = self.update()
+        except Exception as error:
             self.event.clear()
-            ProcessManager.restart_processes(instances, self.event)
+            self._resume_update_instances(instances)
+            return self._block_update(error)
+        if not success:
+            self.state = 'failed'
+            self.event.clear()
+            self._resume_update_instances(instances)
             return False
+        self._safe_plan = None
+        if State.restart_event is not None:
+            self.state = 'reload'
+            with open('./config/reloadalas', mode='w') as output:
+                output.writelines(names)
+            from module.webui.app import clearup
+            self._trigger_reload(2)
+            clearup()
+        else:
+            self.state = 'finish'
+            self.event.clear()
+            self._resume_update_instances(instances)
+        return True
 
     @staticmethod
     def _trigger_reload(delay=2):
@@ -284,6 +357,11 @@ class Updater(DeployConfig, GitManager, PipManager):
         th._task.delay = get_next_time(self.schedule_time)
         yield
         while True:
+            if self.managed_updates:
+                self.run_update()
+                th._task.delay = get_next_time(self.schedule_time)
+                yield
+                continue
             self.check_update()
             if self.state != 1:
                 th._task.delay = get_next_time(self.schedule_time)
@@ -292,13 +370,14 @@ class Updater(DeployConfig, GitManager, PipManager):
             if State.restart_event is None:
                 yield
                 continue
-            if not self.run_update():
+            if self.run_update() is False and self.state != 'blocked':
                 self.state = "failed"
             th._task.delay = get_next_time(self.schedule_time)
             yield
 
     def cancel(self):
-        self.state = "cancel"
+        if not self.managed_updates:
+            self.state = "cancel"
 
 
 updater = Updater()

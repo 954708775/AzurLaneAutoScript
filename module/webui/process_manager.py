@@ -1,8 +1,9 @@
 import argparse
 import os
 import queue
+import sys
 import threading
-from multiprocessing import Process
+from multiprocessing import Process, get_context
 from typing import Dict, List, Union
 
 import inflection
@@ -19,11 +20,14 @@ from module.logger import logger, set_file_logger, set_func_logger
 from module.submodule.submodule import load_mod
 from module.submodule.utils import get_available_func, get_available_mod, get_available_mod_func, get_config_mod, \
     get_func_mod, list_mod_instance
+from module.webui.maintenance import MaintenanceLease, SchedulerMaintenance
 from module.webui.setting import State
 
 
 class ProcessManager:
     _processes: Dict[str, "ProcessManager"] = {}
+    _maintenance_lock = threading.RLock()
+    _maintenance_lease = None
 
     def __init__(self, config_name: str = "alas") -> None:
         self.config_name = config_name
@@ -34,18 +38,43 @@ class ProcessManager:
         self._process: Process = None
         self._process_locks: Dict[str, threading.Lock] = {}
         self.thd_log_queue_handler: threading.Thread = None
+        self._recovery_control_lock = ProcessManager._maintenance_lock
+        self._recovery_reason = 'not_started'
+        self._recovery_func = None
+        self._maintenance_channel = None
+        self._worker_update_event = None
+        from module.webui.local_recovery import attach
+        attach(self)
 
     def start(self, func, ev: threading.Event = None) -> None:
+        with self._recovery_control_lock:
+            if ProcessManager._maintenance_lease is None:
+                self._start(func, ev)
+
+    @property
+    def maintenance_active(self):
+        with self._recovery_control_lock:
+            return ProcessManager._maintenance_lease is not None
+
+    def _start(self, func, ev: threading.Event = None) -> None:
         if not self.alive:
             if func is None:
                 func = get_config_mod(self.config_name)
-            self._process = Process(
+            self._recovery_func = func
+            self._recovery_reason = 'running'
+            self._worker_update_event = ev
+            # macOS Python 3.7 defaults to fork. A worker can inherit the threaded
+            # GUI's locked log buffer and hang while replacing its handlers.
+            context = get_context('spawn' if sys.platform == 'darwin' else None)
+            self._maintenance_channel = SchedulerMaintenance(context) if func == 'alas' else None
+            self._process = context.Process(
                 target=ProcessManager.run_process,
                 args=(
                     self.config_name,
                     func,
                     self._renderable_queue,
                     ev,
+                    self._maintenance_channel,
                 ),
             )
             self._process.start()
@@ -62,7 +91,18 @@ class ProcessManager:
         )
         self.thd_log_queue_handler.start()
 
-    def stop(self) -> None:
+    def stop(self, reason='manual') -> None:
+        with self._recovery_control_lock:
+            lease = ProcessManager._maintenance_lease
+            if lease is not None:
+                if reason == 'recovery':
+                    return
+                if reason == 'manual':
+                    lease.mark_manual_stop(self)
+            self._recovery_reason = reason
+            self._stop()
+
+    def _stop(self) -> None:
         try:
             lock = self._process_locks[self.config_name]
         except KeyError:
@@ -126,13 +166,18 @@ class ProcessManager:
         """
         Create a new alas if not exists.
         """
-        if config_name not in cls._processes:
-            cls._processes[config_name] = ProcessManager(config_name)
-        return cls._processes[config_name]
+        with cls._maintenance_lock:
+            if config_name not in cls._processes:
+                cls._processes[config_name] = ProcessManager(config_name)
+            return cls._processes[config_name]
+
+    @classmethod
+    def begin_maintenance(cls, **kwargs):
+        return MaintenanceLease(cls, **kwargs)
 
     @staticmethod
     def run_process(
-        config_name, func: str, q: queue.Queue, e: threading.Event = None
+        config_name, func: str, q: queue.Queue, e: threading.Event = None, maintenance=None
     ) -> None:
         parser = argparse.ArgumentParser()
         parser.add_argument(
@@ -163,7 +208,7 @@ class ProcessManager:
 
                 if e is not None:
                     AzurLaneAutoScript.stop_event = e
-                AzurLaneAutoScript(config_name=config_name).loop()
+                AzurLaneAutoScript(config_name=config_name, maintenance=maintenance).loop()
             elif func in get_available_func():
                 from alas import AzurLaneAutoScript
 
@@ -184,11 +229,8 @@ class ProcessManager:
 
     @classmethod
     def running_instances(cls) -> List["ProcessManager"]:
-        l = []
-        for process in cls._processes.values():
-            if process.alive:
-                l.append(process)
-        return l
+        with cls._maintenance_lock:
+            return [process for process in cls._processes.values() if process.alive]
 
     @staticmethod
     def restart_processes(

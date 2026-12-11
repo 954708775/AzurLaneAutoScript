@@ -1,5 +1,7 @@
 from module.base.timer import Timer
 from module.campaign.campaign_status import CampaignStatus
+from module.campaign.material_cap import MaterialCap, TASKS, enabled, material_warning
+from module.config.config import TaskEnd
 from module.combat.assets import *
 from module.combat.combat import Combat
 from module.exception import CampaignEnd
@@ -167,7 +169,13 @@ class AutoSearchCombat(MapOperation, Combat, CampaignStatus):
         checked_fleet = False
         checked_oil = False
         checked_coin = False
+        task = getattr(getattr(self.config, 'task', None), 'command', None)
+        guard_enabled = (task in TASKS and enabled(self.config, self.device)
+                         and self.config.Campaign_Event in ('campaign_main', 'campaign_hard'))
         for _ in self.loop():
+            if guard_enabled and material_warning(self.device.image):
+                MaterialCap().cancel_warning(self, task)
+                raise TaskEnd('Main campaign held after material-cap warning')
 
             if self.is_auto_search_running():
                 checked_fleet = self.auto_search_watch_fleet(checked_fleet)
@@ -226,6 +234,10 @@ class AutoSearchCombat(MapOperation, Combat, CampaignStatus):
             if self.handle_story_skip():
                 continue
             if self.handle_vote_popup():
+                continue
+
+            # A defeat overlay is neither an executing battle nor an S/A/B result.
+            if self.handle_combat_defeat():
                 continue
 
             # End

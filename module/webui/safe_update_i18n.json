@@ -1,0 +1,38 @@
+{
+  "zh-CN": {
+    "blocked": "更新已暂停，请先处理安全检查结果。",
+    "preparing": "正在隔离检查上游与本地修复，现有任务保持运行。",
+    "retry": "重新检查并更新",
+    "managed": "由本机更新服务处理。",
+    "managed_queued": "请求已提交到本机更新服务。",
+    "managed_busy": "本机更新服务正在处理请求。",
+    "managed_unavailable": "本机更新服务暂不可用。"
+  },
+  "en-US": {
+    "blocked": "Update paused. Review the safety check below.",
+    "preparing": "Validating the update and local repairs in isolation; existing tasks keep running.",
+    "retry": "Recheck and update",
+    "managed": "Managed by the local update service.",
+    "managed_queued": "Request submitted to the local update service.",
+    "managed_busy": "The local update service is handling a request.",
+    "managed_unavailable": "The local update service is unavailable."
+  },
+  "ja-JP": {
+    "blocked": "更新を保留しました。安全性の確認結果をご確認ください。",
+    "preparing": "隔離環境で更新とローカル修正を確認中です。既存タスクは継続します。",
+    "retry": "再確認して更新",
+    "managed": "ローカル更新サービスで管理しています。",
+    "managed_queued": "ローカル更新サービスにリクエストを送信しました。",
+    "managed_busy": "ローカル更新サービスでリクエストを処理中です。",
+    "managed_unavailable": "ローカル更新サービスを利用できません。"
+  },
+  "zh-TW": {
+    "blocked": "更新已暫停，請先處理安全檢查結果。",
+    "preparing": "正在隔離檢查上游與本機修復，現有任務保持執行。",
+    "retry": "重新檢查並更新",
+    "managed": "由本機更新服務處理。",
+    "managed_queued": "請求已提交至本機更新服務。",
+    "managed_busy": "本機更新服務正在處理請求。",
+    "managed_unavailable": "本機更新服務暫不可用。"
+  }
+}

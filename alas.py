@@ -8,6 +8,8 @@ import inflection
 from cached_property import cached_property
 
 from module.base.decorator import del_cached_property
+from module.campaign.material_cap import (MaterialCap, MaterialCapExitBlocked,
+                                          enabled as material_cap_enabled)
 from module.config.config import AzurLaneConfig, TaskEnd
 from module.config.deep import deep_get, deep_set
 from module.exception import *
@@ -18,9 +20,10 @@ from module.notify import handle_notify
 class AzurLaneAutoScript:
     stop_event: threading.Event = None
 
-    def __init__(self, config_name='alas'):
+    def __init__(self, config_name='alas', maintenance=None):
         logger.hr('Start', level=0)
         self.config_name = config_name
+        self.maintenance = maintenance
         # Skip first restart
         self.is_first_task = True
         # Failure count of tasks
@@ -64,10 +67,19 @@ class AzurLaneAutoScript:
 
     def run(self, command, skip_first_screenshot=False):
         try:
+            if self.config_name == 'alas' and command in ('main', 'main2', 'main3'):
+                from module.ui.ui import UI
+                task = command.capitalize()
+                guard = MaterialCap()
+                if not guard.allow(lambda: UI(config=self.config, device=self.device), self.config, task):
+                    return True
             if not skip_first_screenshot:
                 self.device.screenshot()
             self.__getattribute__(command)()
             return True
+        except MaterialCapExitBlocked as error:
+            logger.critical(f'Request human takeover: material-cap safety check blocked ({error})')
+            raise SystemExit(1)
         except TaskEnd:
             return True
         except GameNotRunningError as e:
@@ -480,6 +492,8 @@ class AzurLaneAutoScript:
         future = future + timedelta(seconds=1)
         self.config.start_watching()
         while 1:
+            if self.maintenance is not None:
+                self.maintenance.checkpoint()
             if datetime.now() > future:
                 return True
             if self.stop_event is not None:
@@ -493,11 +507,26 @@ class AzurLaneAutoScript:
             if self.config.should_reload():
                 return False
 
+    def _recover_material_cap_exit(self):
+        try:
+            guard = MaterialCap()
+            for task, entry in guard.holds.copy().items():
+                if entry['exit_pending'] and material_cap_enabled(self.config, self.device):
+                    from module.ui.ui import UI
+                    self.device.stuck_record_clear()
+                    self.device.screenshot()
+                    guard.recover_exit(UI(config=self.config, device=self.device), task)
+            return bool(guard.holds) and material_cap_enabled(self.config, self.device)
+        except (MaterialCapExitBlocked, GameStuckError, GameNotRunningError, RequestHumanTakeover) as error:
+            logger.critical(f'Request human takeover: material-cap safety check blocked ({error})')
+            raise SystemExit(1)
+
     def get_next_task(self):
         """
         Returns:
             str: Name of the next task.
         """
+        material_hold = self._recover_material_cap_exit() if self.config_name == 'alas' else False
         while 1:
             task = self.config.get_next()
             self.config.task = task
@@ -511,6 +540,8 @@ class AzurLaneAutoScript:
                 logger.info(f'Wait until {task.next_run} for task `{task.command}`')
                 self.is_first_task = False
                 method = self.config.Optimization_WhenTaskQueueEmpty
+                if material_hold and method == 'close_game':
+                    method = 'stay_there'
                 if method == 'close_game':
                     logger.info('Close game during wait')
                     self.device.app_stop()
@@ -555,6 +586,8 @@ class AzurLaneAutoScript:
         logger.info(f'Start scheduler loop: {self.config_name}')
 
         while 1:
+            if self.maintenance is not None:
+                self.maintenance.checkpoint()
             # Check update event from GUI
             if self.stop_event is not None:
                 if self.stop_event.is_set():
@@ -573,6 +606,8 @@ class AzurLaneAutoScript:
                 self.config.task_call('Restart')
             # Get task
             task = self.get_next_task()
+            if self.maintenance is not None:
+                self.maintenance.checkpoint()
             # Init device and change server
             _ = self.device
             self.device.config = self.config

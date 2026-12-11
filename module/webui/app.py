@@ -60,10 +60,12 @@ from module.webui.base import Frame
 from module.webui.discord_presence import close_discord_rpc, init_discord_rpc
 from module.webui.fastapi import asgi_app
 from module.webui.lang import _t, t
+from module.webui.safe_update import update_text, update_startup_instances
 from module.webui.patch import fix_py37_subprocess_communicate, patch_executor, patch_mimetype
 from module.webui.pin import put_input, put_select
 from module.webui.process_manager import ProcessManager
 from module.webui.remote_access import RemoteAccess
+from module.webui.release_page import show_managed_update
 from module.webui.setting import State
 from module.webui.updater import updater
 from module.webui.utils import (
@@ -786,6 +788,10 @@ class AlasGUI(Frame):
         self.init_menu(name="Update")
         self.set_title(t("Gui.MenuDevelop.Update"))
 
+        if updater.managed_updates:
+            show_managed_update(updater, self.task_handler, getattr(self, 'alas_name', None) or 'alas')
+            return
+
         if State.restart_event is None:
             put_warning(t("Gui.Update.DisabledWarn"))
 
@@ -866,6 +872,14 @@ class AlasGUI(Frame):
                     "--loading-border--"
                 )
                 put_text(t("Gui.Update.UpdateChecking"), scope="updater_state")
+            elif state == 'preparing':
+                put_text(update_text('preparing', lang.LANG), scope='updater_state')
+            elif state == 'blocked':
+                put_warning(update_text('blocked', lang.LANG), scope='updater_state')
+                put_text(updater.block_reason, scope='updater_state')
+                put_button(update_text('retry', lang.LANG), onclick=updater.run_update,
+                           color='warning', scope='updater_btn')
+                update_table()
             elif state == "failed":
                 put_loading("grow", "danger", "updater_loading").style(
                     "--loading-grow--"
@@ -1444,13 +1458,16 @@ def debug():
     AlasGUI().run()
 
 
-def startup():
+def startup(update_supervisor=None):
+    if update_supervisor is not None:
+        updater.bind_update_supervisor(update_supervisor)
     State.init()
     lang.reload()
     updater.event = State.manager.Event()
-    if updater.delay > 0:
-        task_handler.add(updater.check_update, updater.delay)
-    task_handler.add(updater.schedule_update(), 86400)
+    if update_supervisor is None:
+        if updater.delay > 0:
+            task_handler.add(updater.check_update, updater.delay)
+        task_handler.add(updater.schedule_update(), 86400)
     task_handler.start()
     if State.deploy_config.DiscordRichPresence:
         init_discord_rpc()
@@ -1463,7 +1480,7 @@ def startup():
         task_handler.add(RemoteAccess.keep_ssh_alive(), 60)
 
 
-def clearup():
+def clearup(reason='manual'):
     """
     Notice: Ensure run it before uvicorn reload app,
     all process will NOT EXIT after close electron app.
@@ -1473,13 +1490,13 @@ def clearup():
     close_discord_rpc()
     stop_ocr_server_process()
     for alas in ProcessManager._processes.values():
-        alas.stop()
+        alas.stop(reason=reason)
     State.clearup()
     task_handler.stop()
     logger.info("Alas closed.")
 
 
-def app():
+def app(update_supervisor=None):
     parser = argparse.ArgumentParser(description="Alas web service")
     parser.add_argument(
         "-k", "--key", type=str, help="Password of alas. No password by default"
@@ -1509,7 +1526,7 @@ def app():
         # TODO: refactor poor_yaml_read() to support list
         tmp = State.deploy_config.Run.split(",")
         runs = [l.strip(" ['\"]") for l in tmp if len(l)]
-    instances: List[str] = runs
+    instances: List[str] = update_startup_instances(runs) if update_supervisor is None else []
 
     logger.hr("Webui configs")
     logger.attr("Theme", State.deploy_config.Theme)
@@ -1539,18 +1556,17 @@ def app():
             return
         app_manage()
 
+    on_startup = [partial(startup, update_supervisor=update_supervisor)]
+    if update_supervisor is None:
+        on_startup.append(lambda: ProcessManager.restart_processes(instances=instances, ev=updater.event))
+
     app = asgi_app(
         applications=[index, manage],
         cdn=cdn,
         static_dir=None,
         debug=True,
-        on_startup=[
-            startup,
-            lambda: ProcessManager.restart_processes(
-                instances=instances, ev=updater.event
-            ),
-        ],
-        on_shutdown=[clearup],
+        on_startup=on_startup,
+        on_shutdown=[partial(clearup, reason='reload' if update_supervisor is not None else 'manual')],
     )
 
     return app
