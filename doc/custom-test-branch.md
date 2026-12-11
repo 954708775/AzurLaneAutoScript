@@ -2,6 +2,8 @@
 
 这个分支基于上游 `1be8b436e4039c5df2de6aef66df2f9142bf0f66`。包含国服主线物资上限退出和延后、战败与残留结算恢复、任务奖励防误触、委托与科研保护、关闭活动时保留关卡选择，以及 WebUI 的安全更新和维护交接。
 
+逐项核对上游行为、修改目的、回归入口和可独立开关或替换的项，见[和官方上游的差异与修改目的](custom-changes.md)。
+
 ## 启动
 
 1. 使用适合目标平台的 ALAS Python 3.7 环境。从零安装可参考上游的 `requirements.txt` 和 `deploy/docker/Dockerfile`。实跑回归使用 macOS 上的 x86_64 CPython 3.7.6（Apple Silicon 经 Rosetta），NumPy 1.16.6、OpenCV 4.6.0.66、PyAV 10.0.0。macOS 安装 PyAV 时如需从源码构建，使用同架构的 FFmpeg 开发库和 pkg-config。
